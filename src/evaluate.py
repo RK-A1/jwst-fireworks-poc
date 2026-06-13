@@ -75,7 +75,7 @@ def score_run(slug: str, rows: list[dict]) -> dict:
     return {
         "slug": slug,
         "kind": "fireworks",
-        "serving": spec.serving if spec else "?",
+        "serving": "serverless",  # all bake-off models run on the shared endpoint
         "n": n,
         "accuracy": acc,
         "f1": f1,

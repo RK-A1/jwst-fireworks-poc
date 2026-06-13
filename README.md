@@ -1,219 +1,197 @@
-# Can a hosted open VLM on Fireworks beat my image classifier?
+# Can a hosted AI model beat my custom image classifier?
 
-A weekend proof-of-concept: I took an existing image classifier I'd trained for
-James Webb Space Telescope photo categorization (a fine-tuned ResNet50 at
-**82.4% accuracy**) and asked whether a hosted, serverless vision-language model
-on [Fireworks AI](https://fireworks.ai) could beat it on **quality, cost, and
-latency** — the way a Solutions Architect would scope and run a POC for a
-customer.
+**A weekend experiment, run the way a Solutions Architect scopes a customer proof-of-concept.**
 
-> **TL;DR.** Off-the-shelf, a frontier VLM *doesn't* beat a small purpose-trained
-> model on this domain task: the best serverless VLM scored **50%** vs the
-> ResNet's **82.4%**, while reporting **95%+ confidence on every answer** —
-> including the wrong half. The gap isn't visual capability; it's *domain label
-> grounding*, which is exactly what fine-tuning addresses. The interesting SA
-> question turned out not to be "does the VLM win?" but **"what does it take to
-> make it win, and is that worth it versus the incumbent?"** This repo answers
-> the first half end-to-end and scopes the second.
->
-> Built in a weekend with [Claude Code](https://claude.com/claude-code) on
-> Fireworks. Total inference spend: **under $1.** Iteration speed is part of the
-> point.
+I have a small system that sorts James Webb Space Telescope photos into categories
+— *nebula*, *galaxy*, *star*, *telescope hardware*, and so on. Today that sorting
+is done by a model I trained myself, which gets it right **82.4%** of the time.
+
+Training and maintaining my own model is work: it needs labeled examples, a
+training step, and a GPU. A *hosted* model — one I just call over the internet,
+no training required — would be far simpler to run. So I asked a concrete
+question, the kind a customer brings to [Fireworks AI](https://fireworks.ai):
+
+> **Can a ready-made vision AI on Fireworks sort these photos as well as my own
+> model — and what would it cost and how fast would it be?**
+
+This repo is the answer, end to end, built in a weekend with
+[Claude Code](https://claude.com/claude-code). Total cost to run the whole
+experiment: **under $1.**
 
 ---
 
-## The problem
+## The short version
 
-I run a small pipeline that ingests JWST photos from NASA's Flickr and labels
-each into one of 13 categories (galaxy, nebula, star, *observatory /
-engineering*, *unclassified*, …). My production classifier is a fine-tuned
-ResNet50:
+**Out of the box, the hosted AI did *not* beat my model — it got about 50% right
+versus my 82%.** But the *why* is the interesting part, and it points to a clear
+next step.
 
-| Baseline | Accuracy | Weighted F1 |
-|---|--:|--:|
-| **ResNet50 (fine-tuned, IMAGENET1K_V2 → layer4 + head)** | **82.4%** | **82.2%** |
+The hosted model is excellent at recognizing obviously photogenic things (it
+nailed every nebula). It falls apart on the categories that depend on *my
+project's specific rules* — like telling a photo of the telescope *hardware*
+apart from a photo *taken by* the telescope. It was never taught those rules.
 
-That model is cheap to run but a pain to maintain: it needs labeled data, a
-training loop, a GPU, and it can't explain itself. A hosted VLM behind an API
-would be far simpler operationally — *if* the quality holds. So the POC question:
+And here's the part a customer needs to hear: **the model said it was ~95% sure
+of every answer — including the ones it got wrong.** You can't safely automate a
+process when the AI is just as confident about its mistakes as its correct
+answers.
 
-> **Can a serverless VLM on Fireworks match 82.4% accuracy, and at what cost and
-> latency per 1,000 images?**
-
-### Success criteria (set before running)
-- **Quality:** test-set accuracy and weighted F1 vs the 82.4% baseline.
-- **Cost:** USD per 1,000 images, serverless per-token only — no hourly GPU.
-- **Latency:** p50 / p95 per image.
-- **Calibration:** does the model's stated confidence tell you when it's wrong?
-  (You can't run an unattended pipeline if it's confidently wrong.)
-- **Budget:** under $20, fully reproducible.
+Below is the whole story: what I measured, what it means, and what I'd do next.
 
 ---
 
-## Method
+## What "good" looks like (set before I started)
 
-**Data.** A frozen, stratified **200-image test set** (seed 42), held out from the
-979 labeled photos. Every model is judged on the *exact same* 200 images. The
-dataset is fully reproducible from [`data/manifest.csv`](data/manifest.csv) —
-public Flickr CDN URLs, no API key needed (see [Reproducing](#reproducing)).
-
-**Models.** I probed the Fireworks library for vision models deployable
-*serverless* (pay-per-token, no GPU to manage) and ran the two that qualified
-today, against two reference points from the prior project:
-
-| In the bake-off | Why |
+| Question | How I measured it |
 |---|---|
-| `kimi-k2p5` (Kimi VL, serverless) | general-purpose hosted VLM |
-| `kimi-k2p6` (Kimi VL, serverless, reasoning) | newer, reasoning-heavy sibling |
-| ResNet50 fine-tuned *(reference)* | the incumbent to beat |
-| Gemma-3 local via Ollama *(reference)* | a prior local-VLM attempt |
+| **Quality** — is it accurate? | % of 200 test photos sorted correctly |
+| **Cost** — what does it cost to run? | dollars per 1,000 photos |
+| **Speed** — how fast per photo? | typical and worst-case response time |
+| **Trust** — does it know when it's unsure? | does its confidence go *down* when it's wrong? |
 
-**Harness.** Each image is downscaled to 1024px and sent to the Fireworks
-OpenAI-compatible Chat Completions endpoint with a **JSON-schema structured
-output** (`response_format`) forcing a clean `{label, confidence, reasoning}`.
-Calls are async with bounded concurrency; results land in
-[`results/*.jsonl`](results/); [`src/evaluate.py`](src/evaluate.py) scores them
-against ground truth. The classification prompt is identical across models.
-Tracing to [Langfuse](https://langfuse.com) is optional — it turns on if
-`LANGFUSE_*` env vars are set and no-ops otherwise, so the repo reproduces with
-just a Fireworks key.
+I held out the same **200 photos** as a test set and judged every model on those
+exact same photos, so the comparison is fair.
 
 ---
 
-## Results
+## Result 1 — Quality vs. cost, at a glance
 
-![Quality vs cost per 1,000 images](results/scatter.png)
+![Accuracy versus cost per 1,000 images](results/scatter.png)
 
-*One picture: accuracy (higher is better) against cost per 1,000 images (log
-scale). The ResNet baseline sits top-left — high quality, effectively free to
-run. Both serverless VLMs sit lower-right: real per-call cost, ~30 points of
-accuracy behind.*
+*Each dot is a model. Up = more accurate. Left = cheaper to run (note the cost
+axis is compressed). My own model (**ResNet50**, the red star, top-left) is both
+the most accurate **and** essentially free to run. The two hosted AI models
+(blue/orange, lower-right) cost real money per call and are ~30 points less
+accurate.*
 
-| Model | Serving | Accuracy | Weighted F1 | Mean confidence | Calibration error | p50 | p95 | $/1k images |
-|---|---|--:|--:|--:|--:|--:|--:|--:|
-| `kimi-k2p6` | serverless | 50.0% | 49.8% | 97% | 47.3% | 11.1 s | 33.5 s | $2.37 |
-| `kimi-k2p5` | serverless | 47.5% | 47.2% | 95% | 47.9% | 2.2 s | 4.9 s | $1.07 |
-| **ResNet50** | local GPU | **82.4%** | **82.2%** | — | — | — | — | ~$0 |
-| Gemma-3 (local) | local | 28.6% | — | — | — | — | — | ~$0 |
+| Model | What it is | Accuracy | Cost / 1,000 photos | Speed (typical / worst) |
+|---|---|--:|--:|--:|
+| `kimi-k2p6` | hosted AI, "reasoning" version | 50.0% | $2.37 | 11 s / 33 s |
+| `kimi-k2p5` | hosted AI, standard version | 47.5% | $1.07 | 2 s / 5 s |
+| **My ResNet50** | the model I trained | **82.4%** | ~$0 | instant |
+| Gemma (older try) | a model I ran on my laptop before | 28.6% | ~$0 | — |
 
-Three findings worth a customer's attention:
-
-**1. Zero-shot, the VLM loses to the small trained model — by ~30 points.** This
-isn't a capability failure in general; it's a *domain-convention* failure. The
-VLM aces the photogenic classes (nebula **100%**, solar system **86%**) but
-collapses where the labels encode project-specific rules it was never taught:
-
-| True label | `kimi-k2p5` accuracy | What it does instead |
-|---|--:|---|
-| nebula | 100% | — |
-| solar system | 86% | — |
-| unclassified | 71% | — |
-| galaxy cluster | 60% | — |
-| galaxy | 48% | calls some "deep field" |
-| exoplanet | 42% | calls some "unclassified" |
-| **observatory / engineering** | **22%** | sees telescope hardware/people and says "galaxy"/"nebula" |
-| **star** | **6%** | sees a diffraction-spike point source and says "unclassified" |
-
-![Confusion matrix, kimi-k2p5](results/confusion_kimi-k2p5.png)
-
-*Row-normalized confusion for `kimi-k2p5`. The damage is concentrated in
-"observatory / engineering" and "star" — the two classes that depend on knowing
-this project's labeling conventions, not on recognizing pretty astronomy.*
-
-**2. The confidence score is unusable as-is.** Mean stated confidence is **95%**
-whether the answer is right *or wrong* — a calibration error of ~48%. You cannot
-build an unattended pipeline that routes low-confidence cases to review, because
-the model is equally certain about its mistakes. This is precisely the failure
-mode that trace-level evaluation (the optional Langfuse layer here) exists to
-catch — you can't see it from the model's own confidence.
-
-**3. The reasoning model isn't worth it for this task.** `kimi-k2p6` buys **+2.5
-points of accuracy** for **2.2× the cost and ~5× the latency** (p95 33 s vs 5 s).
-For a high-volume classification workload, that's the wrong trade — a clear
-"don't pay for reasoning here" recommendation.
+One immediate, useful finding: the fancier **"reasoning" version cost more than
+twice as much and was ~5× slower, for only 2.5 points more accuracy.** For
+sorting photos at scale, that trade isn't worth it — exactly the kind of call an
+SA makes for a customer.
 
 ---
 
-## Recommendation
+## Result 2 — *Where* it's strong and weak
 
-**For *this* workload as-is: keep the ResNet.** A serverless VLM zero-shot is
-~30 points less accurate, costs real money per call, and can't flag its own
-errors. None of the success criteria are met out of the box.
+![Per-category accuracy](results/per_class.png)
 
-**But that's the wrong place to stop**, because the gap is *learnable*. The VLM's
-errors are systematic and domain-specific (observatory vs science image; when a
-point source counts as a "star") — exactly what supervised fine-tuning fixes, and
-exactly the case where an SA recommends **fine-tuning over prompt-engineering a
-bigger model.** Fireworks fine-tunes the Qwen2.5-VL family with LoRA and serves
-the result per-token. If a fine-tune closes even half the gap, the operational
-simplicity of "an API instead of a training pipeline" becomes a real,
-defensible win — and the explanations the VLM produces are a bonus the ResNet
-can't offer.
+*The hosted AI is great at the visually distinctive categories (green) and poor
+at the ones that need project-specific knowledge (red). "Observatory /
+engineering" (photos of the telescope itself, people, hardware) and "star"
+(which in these images look like faint dots) are where it breaks down — not
+because it can't see, but because it doesn't know **my** labeling rules.*
 
-So the honest readout is: **not a fit today, a likely fit after a fine-tune** —
-and the next section scopes that with real numbers.
+This matters because it tells you the fix. The model isn't broken; it's
+*untrained for this specific job*. That's precisely what "fine-tuning" — teaching
+a hosted model your examples — is designed to solve.
 
 ---
 
-## Next steps (scoped, not hand-waved)
+## Result 3 — It's confidently wrong (the trust problem)
 
-1. **LoRA SFT of Qwen2.5-VL-7B on the 779-image train split.** The dataset is
-   already built and validated on Fireworks
-   ([`src/build_ft_dataset.py`](src/build_ft_dataset.py) →
-   `firectl dataset create`, 466 balanced examples, state `READY`). The one
-   thing to budget for: **VLM training tokenizes images at ~50k tokens each**, so
-   at `dataset_tokens × epochs × $0.50/1M` this dataset is **~$11.57/epoch** —
-   the single biggest cost-scoping gotcha I hit (see [NOTES.md](NOTES.md) #5).
-   Evaluate the tuned model on the same 200-image test set via a brief on-demand
-   deployment ([`src/deploy.py`](src/deploy.py) deploys, evaluates, and
-   guarantees teardown).
-2. **Reinforcement fine-tuning (RFT) is the natural follow-on.** Fireworks'
-   guidance suggests considering RFT when you have **under ~1,000 verifiable
-   labels** — and this task has **exactly 979**, each with a checkable
-   ground-truth label. Classification correctness is a clean reward signal.
-3. **Fix calibration explicitly.** Train/prompt the model to spread its
-   confidence so low-confidence images can be routed to human review — the thing
-   that would make an unattended VLM pipeline trustworthy.
+![Example predictions, right and wrong, all high-confidence](results/examples.png)
+
+*Three real test photos. Left: a nebula it correctly identified (98% sure —
+great). Middle: telescope-captured imagery it mislabeled as a "deep field" (98%
+sure — wrong). Right: a knitted model of the telescope that it shrugged off as
+"unclassified" (95% sure — also not what the label says).*
+
+The model reports roughly the same sky-high confidence whether it's right or
+wrong. So you can't use its confidence to decide which answers to trust or send
+to a human — the single biggest blocker to automating a workflow with it. (In a
+production setup, you'd catch this with evaluation tooling that scores answers
+against known-correct labels — this repo supports streaming results to
+[Langfuse](https://langfuse.com) for exactly that, optionally.)
 
 ---
 
-## Reproducing
+## My recommendation
+
+**For this job, as-is: keep my own model.** The hosted AI is ~30 points less
+accurate, costs money per photo, and can't flag its own mistakes. None of the
+four success criteria are met out of the box.
+
+**But that's not the end of the story** — and this is the part I'd actually bring
+back to a customer. The model's mistakes are *systematic and teachable*: it
+keeps confusing the same project-specific categories. Fireworks lets you
+**fine-tune** a hosted model on your own examples (and serve it without managing
+a server). If fine-tuning closes even half the gap, then "just call an API"
+beats "maintain your own training pipeline" — a real, defensible win, with the
+bonus that the AI can *explain* its answers (mine can't).
+
+So the honest readout: **not a fit today, a likely fit after fine-tuning.** I
+scoped that next step with real numbers instead of hand-waving:
+
+---
+
+## What I'd do next (with real costs)
+
+1. **Fine-tune a hosted model on my training photos.** I already built and
+   uploaded the training set to Fireworks ([`src/build_ft_dataset.py`](src/build_ft_dataset.py)) —
+   it's validated and ready. The one gotcha worth flagging: **training on images
+   is billed by a token count that's ~40× higher than I first estimated**
+   (images are "expensive" to the training system), so one training pass on this
+   data costs about **$11.57**, not pennies. Knowing that *before* you commit
+   budget is exactly the kind of thing an SA surfaces. (Details in
+   [NOTES.md](NOTES.md).)
+2. **Try "reinforcement fine-tuning" (RFT).** Fireworks suggests it when you have
+   under ~1,000 clearly-labeled examples — and I have exactly **979**. Good fit.
+3. **Fix the over-confidence**, so low-confidence photos can be routed to a human
+   for review — what would make an automated pipeline trustworthy.
+
+I stopped here deliberately: the comparison above is a complete, useful answer on
+its own, and the fine-tune is a clear, costed follow-on rather than weekend
+scope creep.
+
+---
+
+## Try it yourself
 
 ```bash
 pip install -r requirements.txt
-cp .env.example .env        # add your FIREWORKS_API_KEY (Langfuse optional)
+cp .env.example .env          # add your Fireworks API key
 
-python scripts/download_images.py          # pulls the 200 test images (public URLs)
-python -m src.classify --model kimi-k2p5    # classify the test set
-python -m src.classify --model kimi-k2p6
-python -m src.evaluate                      # -> results/leaderboard.{md,csv} + scatter.png
+python scripts/download_images.py        # fetch the 200 test photos (public links)
+python -m src.classify --model kimi-k2p5  # run the hosted AI on them
+python -m src.evaluate                    # build the scorecard + charts
 ```
 
-Everything is deterministic: frozen test split (seed 42), the same prompt per
-model, pinned dependencies. The cost claim is auditable — sum the token columns
-in `results/*.jsonl` × the serverless tier price; the full bake-off above cost
-**$0.69**.
+Everything is reproducible — the same 200-photo test set (fixed seed), the same
+prompt for every model, pinned software versions. The cost claim is auditable:
+the full experiment above cost **$0.69** of Fireworks usage.
 
-## What's here
+<details>
+<summary><b>What's in the repo</b> (for the technically curious)</summary>
 
-| Path | What |
+| Path | What it does |
 |---|---|
-| [`data/manifest.csv`](data/manifest.csv) | 979 labeled photos; frozen test split. Source of truth. |
-| [`src/classify.py`](src/classify.py) | Async Fireworks classifier; JSON-schema structured output; image downscale; resumable; optional Langfuse `@observe`. |
-| [`src/evaluate.py`](src/evaluate.py) | Accuracy, weighted F1, calibration error, latency p50/p95, $/1k → leaderboard + scatter + confusion. |
-| [`src/build_ft_dataset.py`](src/build_ft_dataset.py) | Exports the train split to Fireworks VLM fine-tuning JSONL (ready to run). |
-| [`src/deploy.py`](src/deploy.py) | Cost-guarded on-demand deployment helper with guaranteed teardown. |
-| [`NOTES.md`](NOTES.md) | Field notes — friction and product signal I hit building on the platform. |
+| [`data/manifest.csv`](data/manifest.csv) | 979 labeled photos + the frozen test split. The source of truth. |
+| [`src/classify.py`](src/classify.py) | Sends each photo to Fireworks and records the prediction, confidence, latency, and token usage. Uses structured (JSON) output so answers are always clean. |
+| [`src/evaluate.py`](src/evaluate.py) | Turns the raw predictions into the scorecard and the quality-vs-cost chart. |
+| [`src/make_figures.py`](src/make_figures.py) | Builds the example-predictions and per-category charts above. |
+| [`src/build_ft_dataset.py`](src/build_ft_dataset.py) | Prepares the training file for the fine-tuning next step (already run + uploaded). |
+| [`NOTES.md`](NOTES.md) | Field notes — friction and surprises I hit on the platform, written the way I'd hand them to the product team. |
+
+**Technical notes:** the models are accessed through Fireworks' OpenAI-compatible
+API; images are downscaled to 1024px to bound cost; the reasoning model needs a
+large output-token budget or it silently truncates (see NOTES.md). A row-normalized
+confusion matrix is also generated for each model in `results/` if you want the
+full per-class breakdown.
+
+</details>
 
 ---
 
-## A note on how this was built
-
-This was a weekend project, built with Claude Code driving the Fireworks CLI and
-API directly. The parts that took real judgment weren't the code — they were the
-*findings*: that the serverless catalog is narrower than the model library
-suggests, that reasoning models silently truncate structured output without a big
-token budget, and that VLM fine-tuning cost is image-token-dominated. Those are
-in [NOTES.md](NOTES.md), written the way I'd hand them to a product team. Being
-able to discover them, instrument around them, and write them up in a weekend is
-the pitch.
+*Built in a weekend with Claude Code, driving the Fireworks API and CLI directly.
+The hard part wasn't the code — it was the findings (in [NOTES.md](NOTES.md)):
+the catalog of "serverless" models is narrower than it looks, reasoning models
+silently fail at structured output, and image fine-tuning costs are
+counter-intuitive. Discovering those, working around them, and writing them up in
+two days is the point.*

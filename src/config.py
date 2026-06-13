@@ -63,52 +63,32 @@ FIREWORKS_BASE_URL = "https://api.fireworks.ai/inference/v1"
 class ModelSpec:
     """A model in the bake-off and how to price it.
 
-    price_per_1m: blended USD per 1M tokens (Fireworks bills input==output for
-    the size-tiered serverless models, so a single number is exact). For
-    on-demand models we record the *measured effective* per-1M cost after the
-    run instead; this default is the serverless-tier estimate.
-    serving: 'serverless' (shared endpoint) or 'on-demand' (spin up a dedicated
-    deployment for the run, then delete).
+    price_per_1m: USD per 1M tokens. Fireworks bills input==output for the
+    size-tiered serverless models, so a single number is exact. Kimi VL sits in
+    the >16B tier at $0.90/1M.
+    max_tokens: reasoning models emit a long chain-of-thought before the
+    structured answer; too small a budget truncates them mid-thought (no JSON
+    ever appears), so they need generous headroom. See NOTES.md #4.
     """
 
     def __init__(self, slug: str, model_id: str, price_per_1m: float,
-                 serving: str = "serverless", note: str = "",
                  max_tokens: int = 1024):
         self.slug = slug
         self.model_id = model_id
         self.price_per_1m = price_per_1m
-        self.serving = serving
-        self.note = note
-        # Reasoning models emit a long chain-of-thought before the structured
-        # answer; too small a budget truncates them mid-thought (no JSON ever
-        # appears). Give them generous headroom. See NOTES.md.
         self.max_tokens = max_tokens
 
 
-# Confirmed serverless-deployable VLMs (probed live 2026-06-13). Kimi VL is the
-# only family on the shared serverless endpoint right now; see NOTES.md #1.
-# Kimi sits in the >16B serverless tier → $0.90 / 1M tokens.
+# The vision models that are actually deployable serverless today (probed live
+# 2026-06-13). Kimi VL is the only family on the shared serverless endpoint —
+# every Qwen-VL / Llama-Vision id returns 404 "not deployed". See NOTES.md #1.
 MODELS: dict[str, ModelSpec] = {
     "kimi-k2p5": ModelSpec(
-        "kimi-k2p5", "accounts/fireworks/models/kimi-k2p5",
-        price_per_1m=0.90, serving="serverless",
+        "kimi-k2p5", "accounts/fireworks/models/kimi-k2p5", price_per_1m=0.90,
     ),
     "kimi-k2p6": ModelSpec(
-        "kimi-k2p6", "accounts/fireworks/models/kimi-k2p6",
-        price_per_1m=0.90, serving="serverless", max_tokens=8192,
-        note="reasoning-heavy; needs large max_tokens (8k) + defensive parse",
-    ),
-    # On-demand: deployed briefly for one eval pass, then deleted. Listed here
-    # so classify.py knows the model_id; the deploy/delete is driven separately.
-    "qwen2p5-vl-7b": ModelSpec(
-        "qwen2p5-vl-7b", "accounts/fireworks/models/qwen2p5-vl-7b-instruct",
-        price_per_1m=0.20, serving="on-demand",
-        note="4-16B serverless tier rate used for cost est; served on-demand",
-    ),
-    "qwen2p5-vl-32b": ModelSpec(
-        "qwen2p5-vl-32b", "accounts/fireworks/models/qwen2p5-vl-32b-instruct",
-        price_per_1m=0.90, serving="on-demand",
-        note=">16B serverless tier rate used for cost est; served on-demand",
+        "kimi-k2p6", "accounts/fireworks/models/kimi-k2p6", price_per_1m=0.90,
+        max_tokens=8192,  # reasoning-heavy; needs the headroom
     ),
 }
 
