@@ -1,0 +1,18 @@
+# Secrets — never commit
+.env
+
+# Image data (reproducible from manifest.csv via scripts/download_images.py)
+data/images/
+
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Fine-tune dataset artifact (regenerable; can be large)
+data/ft_train.jsonl
