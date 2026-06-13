@@ -89,7 +89,23 @@ per-token rate — it's example count × epochs × image resolution.
 *before* the job starts, and document the image-token multiplier prominently in the VLM-FT guide with
 a worked example. `firectl dataset get` does expose the token count after upload — surfacing it at
 `sftj create` time as "this run will train ~X tokens ≈ $Y" would close the gap entirely.
-**Status:** dataset built + uploaded + validated (READY, 466 ex, CHAT format); cost modeled; fine-tune
-**paused pending budget decision** — the harness is ready to launch on `firectl sftj create`.
+**Status:** dataset built + uploaded + validated on Fireworks (READY, 466 ex, CHAT format); cost
+modeled at ~$11.57/epoch. Scoped as the POC's documented **next step** rather than run this weekend —
+the bake-off is a complete story on its own, and the fine-tune is one `firectl sftj create` away
+whenever the budget call is made. (This is the "manage scope, ship the compelling core, stack-rank the
+rest" discipline the POC is meant to demonstrate.)
+
+### 6. firectl onboarding: Homebrew tap-trust + an api-key/OAuth split
+**Expected:** `brew install firectl`, set the API key, go.
+**Happened:** two small snags. (a) `brew install fw-ai/firectl/firectl` fails with "Refusing to load
+formula from untrusted tap" — newer Homebrew requires `brew trust fw-ai/firectl` first; the error
+exits *after* the tap step so an automated install looks like it succeeded when it didn't. (b)
+`firectl set-api-key` does persist the key to `~/.fireworks/auth.ini` and dataset/sftj/deployment
+commands work with it, but `firectl whoami` still errors ("not signed in, run firectl signin") because
+that one path wants the OAuth id_token. Mildly confusing signal that auth is broken when it isn't.
+**Why it matters:** first-five-minutes friction is exactly the "integration friction and iteration
+speed" the role is about — these are 2-minute fixes once you know them, but a cold developer burns
+time. **Suggestion:** the install docs could call out the `brew trust` step explicitly, and `whoami`
+could fall back to the API key (or say "authenticated via API key" instead of "not signed in").
 
 <!-- more notes appended as the build proceeds -->
