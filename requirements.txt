@@ -1,0 +1,11 @@
+# Core — required to reproduce the bake-off
+openai>=1.40,<2          # OpenAI-compatible client, pointed at the Fireworks endpoint
+python-dotenv>=1.0       # load FIREWORKS_API_KEY / LANGFUSE_* from .env
+pillow>=10.0             # downscale images before sending (bounds tokens/cost)
+scikit-learn>=1.3        # accuracy, weighted F1, per-class report, confusion matrix
+matplotlib>=3.7          # the quality-vs-cost scatter + confusion heatmap
+requests>=2.31           # download_images.py, on-demand deploy REST calls
+
+# Optional — only needed if you want live tracing + eval scores in Langfuse.
+# The code no-ops cleanly when LANGFUSE_* env vars are unset.
+langfuse>=2.0
