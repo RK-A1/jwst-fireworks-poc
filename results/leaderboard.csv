@@ -1,0 +1,3 @@
+model,serving,n,accuracy,weighted_f1,mean_conf,calib_err,p50_ms,p95_ms,$/1k_imgs
+kimi-k2p6,serverless,200,0.500,0.498,0.973,0.473,11090,33489,2.3649
+kimi-k2p5,serverless,200,0.475,0.472,0.954,0.479,2230,4874,1.0667

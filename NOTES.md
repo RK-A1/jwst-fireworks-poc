@@ -73,4 +73,23 @@ easy to overlook) — or better, a distinct warning/usage flag. A docs note ("re
 much larger max_tokens for structured output") would prevent the discovery. My fix: per-model
 `max_tokens` in the registry (k2p6 → 8192) + a defensive parser that strips think-prefixes.
 
+### 5. VLM fine-tuning cost is image-token-dominated — and ~40× a naive estimate
+**Expected:** with images downscaled to 1024px (~1.1k tokens each at inference), a 466-example SFT
+dataset would be ~0.5M tokens → ~$0.27/epoch.
+**Happened:** Fireworks' `dataset get` reports **23.1M estimated tokens for 466 examples =
+~49,600 tokens/example** — the training pipeline tokenizes each image at full tile resolution,
+~45× the inference image-token count. Billing is `dataset_tokens × epochs × $0.50/1M`, so:
+**1 epoch ≈ $11.57, 2 epochs ≈ $23** — the latter *over* a $20 budget, from a 466-image dataset that
+sounds tiny.
+**Why it matters:** this is the single biggest "scope a POC correctly" trap for VLM fine-tuning. A
+customer estimating cost from inference image-tokens (or from text-FT intuition) would be off by
+1-2 orders of magnitude and either over-commit budget or get a billing surprise. The lever isn't the
+per-token rate — it's example count × epochs × image resolution.
+**Suggestion:** show the estimated billable token count (and a $ estimate) in the fine-tuning UI/CLI
+*before* the job starts, and document the image-token multiplier prominently in the VLM-FT guide with
+a worked example. `firectl dataset get` does expose the token count after upload — surfacing it at
+`sftj create` time as "this run will train ~X tokens ≈ $Y" would close the gap entirely.
+**Status:** dataset built + uploaded + validated (READY, 466 ex, CHAT format); cost modeled; fine-tune
+**paused pending budget decision** — the harness is ready to launch on `firectl sftj create`.
+
 <!-- more notes appended as the build proceeds -->
